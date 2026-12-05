@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { Config } from "../core/config.ts";
 import { buildSpawnPlan, type SpawnPlan } from "./args.ts";
-import { isRunning, killTree } from "../agent/reaper.ts";
+import { forceKill, isRunning, killTree } from "../agent/reaper.ts";
 import { EventQueue, single } from "../agent/queue.ts";
 import { isRecord, num, spawnCli } from "../agent/spawn.ts";
 import { log } from "../util/log.ts";
@@ -669,7 +669,7 @@ export class ClaudeProcess implements AgentProcess {
     // Closing stdin is the polite exit, and the one the CLI normally takes.
     if (await this.#exited(GRACE_MS)) return;
 
-    this.sigkill();
+    await this.sigkill();
     if (await this.#exited(VERIFY_MS)) return;
 
     // Still there. Either the signal did not land, or the CLI has children of
@@ -696,20 +696,14 @@ export class ClaudeProcess implements AgentProcess {
   }
 
   /**
-   * The first kill, on the handle Node holds.
+   * The first forced kill: the whole tree on Windows, the handle elsewhere.
+   * See `forceKill` for why the tree cannot wait for an escalation.
    *
    * Separated out so a test can make it miss: the whole point of the stages
    * around it is that the escalation still happens when it does.
    */
-  protected sigkill(): void {
-    try {
-      this.#child.kill("SIGKILL");
-    } catch (err) {
-      log.debug("SIGKILL threw", {
-        key: this.key.slice(0, 8),
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+  protected async sigkill(): Promise<void> {
+    await forceKill(this.#child);
   }
 
   /**
