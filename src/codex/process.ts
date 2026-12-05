@@ -7,7 +7,7 @@ import type { Config } from "../core/config.ts";
 import { buildCodexPlan, seedPrompt } from "./args.ts";
 import { codexHome } from "./home.ts";
 import { findRollout, fileSize, readSteps } from "./rollout.ts";
-import { isRunning, killTree } from "../agent/reaper.ts";
+import { forceKill, isRunning, killTree } from "../agent/reaper.ts";
 import { EventQueue, single } from "../agent/queue.ts";
 import { isRecord, num, spawnCli, takeLines } from "../agent/spawn.ts";
 import { log } from "../util/log.ts";
@@ -614,8 +614,9 @@ export class CodexProcess implements AgentProcess {
    * Take a child down, checking that it actually went.
    *
    * Same escalation as the Claude driver, and for the same reason: `kill()` on
-   * Windows reaches only the process we hold a handle to, and `codex` runs
-   * shells and MCP servers of its own underneath it.
+   * Windows reaches only the process we hold a handle to. Here that is always
+   * `cmd.exe`, because codex is only a .cmd shim on Windows — so the first kill
+   * has to be the tree kill, or it is codex itself that is left behind.
    */
   async #terminate(child: ChildProcessWithoutNullStreams): Promise<void> {
     const pid = child.pid;
@@ -625,11 +626,7 @@ export class CodexProcess implements AgentProcess {
     }
     const key = this.key.slice(0, 8);
 
-    try {
-      child.kill("SIGKILL");
-    } catch (err) {
-      log.debug("SIGKILL threw", { key, error: err instanceof Error ? err.message : String(err) });
-    }
+    await forceKill(child);
     if (await exited(child, pid, VERIFY_MS)) {
       this.#goneIfDisposed();
       return;

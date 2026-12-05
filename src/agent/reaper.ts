@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
@@ -137,6 +137,41 @@ export async function killTree(pid: number): Promise<void> {
     return;
   }
   process.kill(pid, "SIGKILL");
+}
+
+/**
+ * The forced kill a driver reaches for when a CLI will not leave on its own.
+ *
+ * On Windows this is the tree kill, not `child.kill()`, and it has to be tried
+ * first. `child.kill()` ends only the process Node holds — `cmd.exe`, for a CLI
+ * launched through a .cmd shim, as codex always is — and that process exiting
+ * is exactly what the caller then takes as proof it is done, so nothing ever
+ * escalates. Meanwhile everything below it lives on, idle, under a parent that
+ * no longer exists: out of reach of the sweep, which looks only at direct
+ * children, and of the registry, which recorded only the pid we held. Nor can
+ * the tree kill be saved for later: `taskkill /T` finds descendants through
+ * the parent, so once the parent is gone the tree cannot be found.
+ */
+export async function forceKill(child: ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (process.platform === "win32" && pid !== undefined) {
+    try {
+      await killTree(pid);
+      return;
+    } catch (err) {
+      // Usually the process exited in the meantime. Either way the handle's
+      // own kill below is still worth a try, and the caller verifies the result.
+      log.debug("tree kill reported an error", {
+        pid,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch (err) {
+    log.debug("SIGKILL threw", { pid, error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 /**

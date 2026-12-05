@@ -1,7 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTestServer, authHeaders, testConfig, testClass, FAKE_CLI } from "./helpers.ts";
@@ -298,7 +298,7 @@ describe("disposal verifies the kill", () => {
   /** A process whose first kill silently misses, as a stuck SIGKILL would. */
   class DeafProcess extends ClaudeProcess {
     sigkilled = false;
-    protected override sigkill(): void {
+    protected override async sigkill(): Promise<void> {
       this.sigkilled = true; // …and deliberately do not kill anything.
     }
   }
@@ -347,6 +347,55 @@ describe("disposal verifies the kill", () => {
     // `whenGone` is what the pool waits on before it stops tracking the pid.
     await proc.whenGone;
   });
+
+  // Windows only: there, killing a process leaves its children running, and
+  // the forced kill is what has to reach them. (POSIX never had the tree kill.)
+  test(
+    "a forced kill reaches the CLI behind a .cmd shim",
+    { skip: process.platform !== "win32" },
+    async () => {
+      const cfg: Config = testConfig();
+      const dir = mkdtempSync(join(tmpdir(), "socket-tree-"));
+      // Launched through a .cmd shim, as codex always is on Windows: the handle
+      // the driver holds is cmd.exe, and the CLI is a process below it. (A shim
+      // is also what makes this a fair test. Node, which the fake is, kills its
+      // own children when it dies; cmd.exe, like most real parents, does not.)
+      const shim = join(dir, "fake-claude.cmd");
+      writeFileSync(shim, `@"${process.execPath}" "${FAKE_CLI}" %*\r\n`);
+      cfg.claude.binary = shim;
+      cfg.claude.binaryArgs = [];
+      // Wedged, so disposal has to force it. The first kill used to land on
+      // cmd.exe alone and read as success: its `exit` fired, the escalation
+      // never ran, and the CLI idled on under a dead parent that no sweep —
+      // which looks at direct children only — would ever trace back to us.
+      const cliPidFile = join(dir, "pid");
+      cfg.claude.env = { FAKE_IGNORE_STDIN_CLOSE: "1", FAKE_PID_OUT: cliPidFile };
+      const proc = new ClaudeProcess(cfg, testClass());
+      let cli: number | null = null;
+      try {
+        await eventually(() => {
+          try {
+            cli = Number(readFileSync(cliPidFile, "utf8"));
+            return Number.isInteger(cli) && cli > 0;
+          } catch {
+            return false;
+          }
+        });
+        assert.ok(cli !== null && isRunning(cli), "the CLI never started");
+        assert.notEqual(cli, proc.pid, "the shim did not put a process between us and the CLI");
+
+        proc.dispose();
+        await proc.whenGone;
+        assert.ok(
+          await eventually(() => !isRunning(cli!), 5_000),
+          "the CLI outlived the disposal of the shim that launched it",
+        );
+      } finally {
+        if (cli !== null) cleanup([cli]);
+        if (proc.pid !== null) cleanup([proc.pid]);
+      }
+    },
+  );
 });
 
 describe("a restart cleans up after the run before it", () => {

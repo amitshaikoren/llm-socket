@@ -22,6 +22,12 @@ if (argv.includes("--version")) {
   process.exit(0);
 }
 
+// The fake's own pid, for a test that launches it through a shim and so holds
+// only the shim's.
+if (process.env.FAKE_PID_OUT) {
+  writeFileSync(process.env.FAKE_PID_OUT, String(process.pid), "utf8");
+}
+
 const sessionId = process.env.FAKE_SESSION_ID || randomUUID();
 let turn = 0;
 
