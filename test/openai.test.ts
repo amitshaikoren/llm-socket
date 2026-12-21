@@ -304,10 +304,11 @@ describe("unparseable tool-call markup is surfaced", () => {
     });
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
-      claude_socket?: { unparsed_tool_calls?: number };
+      claude_socket?: { unparsed_tool_calls?: number; unparsed?: Array<{ reason: string; text: string }> };
       choices: Array<{ message: { tool_calls?: unknown } }>;
     };
     assert.equal(body.claude_socket?.unparsed_tool_calls, 1);
+    assert.equal(body.claude_socket?.unparsed?.[0]?.text, "{not json}");
     assert.equal(body.choices[0]!.message.tool_calls, undefined);
   });
 
@@ -323,6 +324,7 @@ describe("unparseable tool-call markup is surfaced", () => {
       .map((p) => JSON.parse(p) as Record<string, any>);
     const trailer = frames.find((f) => f.claude_socket);
     assert.equal(trailer?.claude_socket?.unparsed_tool_calls, 1);
+    assert.match(trailer?.claude_socket?.unparsed?.[0]?.reason, /^not JSON/);
     // Opting out of the authoritative text must not opt out of the diagnostic.
     assert.equal(trailer?.claude_socket?.text, undefined);
   });

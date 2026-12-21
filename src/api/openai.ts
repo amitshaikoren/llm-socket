@@ -15,7 +15,9 @@ import {
   renderAssistantCalls,
   renderToolResult,
   ReplyStream,
-  warnUnparsed,
+  noteParse,
+  parseTrailer,
+  type Extracted,
   type ParsedCall,
 } from "../core/tools.ts";
 import {
@@ -292,14 +294,15 @@ export async function handleChatCompletions(ctx: Ctx): Promise<void> {
     }
 
     let calls: ParsedCall[] = [];
-    let unparsed = 0;
+    let parse: Pick<Extracted, "rejected" | "repaired"> = { rejected: [], repaired: 0 };
     if (tools.length > 0) {
       const extracted = extractToolCalls(text);
       text = extracted.text;
       calls = extracted.calls;
-      unparsed = extracted.unparsed;
+      parse = extracted;
+      noteParse(extracted, sessionId);
     }
-    if (unparsed > 0) warnUnparsed(unparsed, sessionId);
+    const parsing = parseTrailer(parse);
 
     const message: Record<string, unknown> = { role: "assistant", content: text || null };
     if (reasoning && activity === "reasoning") message["reasoning_content"] = reasoning;
@@ -344,7 +347,7 @@ export async function handleChatCompletions(ctx: Ctx): Promise<void> {
         },
       ],
       usage: usagePayload(usage, steps),
-      ...(unparsed > 0 ? { claude_socket: { unparsed_tool_calls: unparsed } } : {}),
+      ...(Object.keys(parsing).length > 0 ? { claude_socket: parsing } : {}),
     });
     return;
   }
@@ -368,7 +371,7 @@ export async function handleChatCompletions(ctx: Ctx): Promise<void> {
   let failed: TurnEvent | null = null;
   let calls: ParsedCall[] = [];
   let replyText = "";
-  let unparsed = 0;
+  let parse: Pick<Extracted, "rejected" | "repaired"> = { rejected: [], repaired: 0 };
 
   // Reassembles the reply so a streaming client ends up with the same string a
   // non-streaming one gets: half-written <tool_call> tags withheld, trimmed the
@@ -419,8 +422,8 @@ export async function handleChatCompletions(ctx: Ctx): Promise<void> {
             const extracted = extractToolCalls(event.text);
             calls = extracted.calls;
             replyText = extracted.text;
-            unparsed = extracted.unparsed;
-            if (unparsed > 0) warnUnparsed(unparsed, sessionId);
+            parse = extracted;
+            noteParse(extracted, sessionId);
           } else {
             replyText = event.text;
           }
@@ -477,7 +480,7 @@ export async function handleChatCompletions(ctx: Ctx): Promise<void> {
       if (!failed) {
         const trailer: Record<string, unknown> = {};
         if (includeAuthoritative) trailer["text"] = replyText;
-        if (unparsed > 0) trailer["unparsed_tool_calls"] = unparsed;
+        Object.assign(trailer, parseTrailer(parse));
         if (Object.keys(trailer).length > 0) {
           sse.send({
             id,

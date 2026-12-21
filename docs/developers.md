@@ -265,6 +265,9 @@ with one without them.
 
 Caveat worth knowing: this is prompted behaviour, not a constrained decode. Claude follows
 it reliably in testing, but a call whose JSON does not parse cannot become a `tool_call`.
+One case is repaired rather than refused: a raw line break or tab inside a JSON string,
+which models write when an argument runs to a paragraph. Those are escaped and the call is
+kept; the response says how many with `claude_socket.repaired_tool_calls`.
 Emitting a broken one would be worse, so the region is dropped — and because the tags were
 already stripped out of the prose, the reply comes back looking like an ordinary answer.
 An unterminated tag is worse still: everything after it is gone, so the reply reads as
@@ -273,7 +276,10 @@ complete when it is not.
 So the count is reported. Whenever a turn consumed call-shaped markup that yielded no call,
 the response carries `claude_socket.unparsed_tool_calls` — on the body for a non-streamed
 turn, on the terminal frame for a streamed one (`chat.completion.chunk` with no choices for
-OpenAI, `message_delta` for Anthropic). It is unconditional; you do not opt in, and its
+OpenAI, `message_delta` for Anthropic). Next to it, `claude_socket.unparsed` lists each
+dropped region as `{ "reason": "…", "text": "…" }` — why it was refused (`not JSON: …`,
+`no "name"`, `not a JSON object`, `empty`) and what it said, cut to 2000 characters — and
+the socket logs the same at `warn`. It is unconditional; you do not opt in, and its
 absence means it did not happen. If you are debugging a reply that seems to have ignored
 your tools or stopped mid-thought, look there first — it is the difference between a
 protocol failure and a hallucination.
@@ -420,7 +426,7 @@ abort kills the child and resumes the thread next turn; image URLs dropped.
 ## Tests
 
 ```bash
-npm test        # 153 tests, no API calls, no cost
+npm test        # 160 tests, no API calls, no cost
 npm run typecheck
 ```
 

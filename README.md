@@ -209,7 +209,7 @@ node src/cli.ts chat     # a REPL against your own socket
 ## Tests
 
 ```bash
-npm test          # 153 tests, no API calls, no cost
+npm test          # 160 tests, no API calls, no cost
 npm run typecheck
 ```
 
