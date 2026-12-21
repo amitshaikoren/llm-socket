@@ -26,6 +26,16 @@ export interface ParsedCall {
   arguments: unknown;
 }
 
+/** A call region that yielded no call: what it said, and why it was refused. */
+export interface RejectedCall {
+  reason: string;
+  /** The region's text, cut to `REJECTED_CHARS`. */
+  text: string;
+}
+
+/** How much of a refused region is kept for the log and the response. */
+export const REJECTED_CHARS = 2000;
+
 export type ToolChoice =
   | { kind: "auto" }
   | { kind: "none" }
@@ -139,21 +149,60 @@ export function buildToolPrompt(tools: ToolDef[], choice: ToolChoice): string {
 }
 
 /**
- * Parse one call region. Returns false when the region held something that could
- * not become a call — the caller counts those, because the region has already
- * been consumed out of the prose and dropping it silently is indistinguishable,
- * from the client's side, from the model simply not calling a tool.
+ * Escape raw control characters (a line break, a tab) inside JSON strings.
+ *
+ * Models writing long string arguments — a note, a query, a paragraph — often
+ * break the line for real instead of writing `\n`. Strict JSON refuses that, and
+ * the whole call would be dropped for a character whose meaning is not in doubt.
+ * Outside strings nothing is touched: whitespace there is already legal.
  */
-function recordCall(body: string, into: ParsedCall[]): boolean {
+export function escapeRawControls(json: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (const ch of json) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      else if (ch < " ") {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t" : "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0");
+        continue;
+      }
+    } else if (ch === '"') inString = true;
+    out += ch;
+  }
+  return out;
+}
+
+type Recorded = { ok: true; repaired: boolean } | { ok: false; reason: string };
+
+/**
+ * Parse one call region. A refusal comes back with its reason: the region has
+ * already been consumed out of the prose, and dropping it silently is
+ * indistinguishable, from the client's side, from the model simply not calling
+ * a tool. A region that parses only once its raw line breaks are escaped is
+ * kept, and says so.
+ */
+function recordCall(body: string, into: ParsedCall[]): Recorded {
   const trimmed = body.trim();
-  if (!trimmed) return false;
+  if (!trimmed) return { ok: false, reason: "empty" };
   let parsed: unknown;
+  let repaired = false;
   try {
     parsed = JSON.parse(trimmed);
-  } catch {
-    return false;
+  } catch (err) {
+    const fixed = escapeRawControls(trimmed);
+    try {
+      if (fixed === trimmed) throw err;
+      parsed = JSON.parse(fixed);
+      repaired = true;
+    } catch {
+      return { ok: false, reason: `not JSON: ${err instanceof Error ? err.message : String(err)}` };
+    }
   }
-  if (!isRecord(parsed) || typeof parsed["name"] !== "string") return false;
+  if (!isRecord(parsed)) return { ok: false, reason: "not a JSON object" };
+  if (typeof parsed["name"] !== "string") return { ok: false, reason: "no \"name\"" };
 
   const args = parsed["arguments"] ?? parsed["input"] ?? {};
   into.push({
@@ -162,7 +211,7 @@ function recordCall(body: string, into: ParsedCall[]): boolean {
     argumentsJson: typeof args === "string" ? args : JSON.stringify(args),
     arguments: args,
   });
-  return true;
+  return { ok: true, repaired };
 }
 
 /** Length of the longest suffix of `text` that is a proper prefix of `tag`. */
@@ -183,7 +232,8 @@ export class ToolCallScanner {
   #buffer = "";
   #inCall = false;
   #calls: ParsedCall[] = [];
-  #unparsed = 0;
+  #rejected: RejectedCall[] = [];
+  #repaired = 0;
 
   get calls(): ParsedCall[] {
     return this.#calls;
@@ -191,7 +241,26 @@ export class ToolCallScanner {
 
   /** Call-shaped regions that yielded no call, and whose text was dropped. */
   get unparsed(): number {
-    return this.#unparsed;
+    return this.#rejected.length;
+  }
+
+  /** What each of those said, and why it was refused. */
+  get rejected(): RejectedCall[] {
+    return this.#rejected;
+  }
+
+  /** Calls that parsed only once raw line breaks in their strings were escaped. */
+  get repaired(): number {
+    return this.#repaired;
+  }
+
+  #record(body: string): void {
+    const r = recordCall(body, this.#calls);
+    if (r.ok) {
+      if (r.repaired) this.#repaired += 1;
+    } else {
+      this.#rejected.push({ reason: r.reason, text: body.trim().slice(0, REJECTED_CHARS) });
+    }
   }
 
   /** Feed a chunk; returns the text that is safe to forward. */
@@ -203,7 +272,7 @@ export class ToolCallScanner {
       if (this.#inCall) {
         const end = this.#buffer.indexOf(CLOSE);
         if (end < 0) break;
-        if (!recordCall(this.#buffer.slice(0, end), this.#calls)) this.#unparsed += 1;
+        this.#record(this.#buffer.slice(0, end));
         this.#buffer = this.#buffer.slice(end + CLOSE.length);
         this.#inCall = false;
         continue;
@@ -232,17 +301,28 @@ export class ToolCallScanner {
    * version of this failure — a reply that reads as finished but is not. Hence
    * the count: it is the only thing that distinguishes it on the wire.
    */
-  finish(): { text: string; calls: ParsedCall[]; unparsed: number } {
+  finish(): Extracted {
     let text = "";
     if (this.#inCall) {
-      if (!recordCall(this.#buffer, this.#calls)) this.#unparsed += 1;
+      this.#record(this.#buffer);
     } else {
       text = this.#buffer;
     }
     this.#buffer = "";
     this.#inCall = false;
-    return { text, calls: this.#calls, unparsed: this.#unparsed };
+    return { text, calls: this.#calls, unparsed: this.#rejected.length, rejected: this.#rejected, repaired: this.#repaired };
   }
+}
+
+/** A reply with its tool calls taken out. */
+export interface Extracted {
+  text: string;
+  calls: ParsedCall[];
+  /** Call regions that yielded no call; `rejected` says what each said and why. */
+  unparsed: number;
+  rejected: RejectedCall[];
+  /** Calls kept only after escaping raw line breaks in their strings. */
+  repaired: number;
 }
 
 /**
@@ -317,30 +397,49 @@ export class ReplyStream {
 }
 
 /** One-shot parse of a complete reply. */
-export function extractToolCalls(text: string): {
-  text: string;
-  calls: ParsedCall[];
-  unparsed: number;
-} {
+export function extractToolCalls(text: string): Extracted {
   const scanner = new ToolCallScanner();
   const head = scanner.push(text);
   const tail = scanner.finish();
-  return { text: (head + tail.text).trim(), calls: tail.calls, unparsed: tail.unparsed };
+  return { ...tail, text: (head + tail.text).trim() };
 }
 
 /**
- * Note a turn where call-shaped markup was consumed without yielding a call.
+ * Note a turn where call-shaped markup was consumed without yielding a call, or
+ * yielded one only after a repair.
  *
  * The client hears about it on the response; this is for the operator, who is
  * the one who can do something about it — a model that keeps emitting calls the
  * parser rejects is a prompt problem, and it is invisible from the CLI's own
- * output because the CLI never saw the tags as anything but prose.
+ * output because the CLI never saw the tags as anything but prose. Each refused
+ * region is logged with its text, since the count alone can't say what went wrong.
  */
-export function warnUnparsed(count: number, sessionId: string): void {
-  log.warn("tool-call markup did not parse; its text was dropped from the reply", {
-    unparsedToolCalls: count,
-    sessionId,
+export function noteParse(x: Extracted, sessionId: string): void {
+  x.rejected.forEach((r, i) => {
+    log.warn("tool-call markup did not parse; its text was dropped from the reply", {
+      sessionId,
+      call: `${i + 1} of ${x.rejected.length}`,
+      reason: r.reason,
+      text: r.text,
+    });
   });
+  if (x.repaired > 0) {
+    log.info("tool call kept after escaping raw line breaks in its strings", { sessionId, repairedToolCalls: x.repaired });
+  }
+}
+
+/**
+ * The `claude_socket` fields a response carries about its tool calls: empty
+ * when every call parsed as written.
+ */
+export function parseTrailer(x: Pick<Extracted, "rejected" | "repaired">): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (x.rejected.length > 0) {
+    out["unparsed_tool_calls"] = x.rejected.length;
+    out["unparsed"] = x.rejected;
+  }
+  if (x.repaired > 0) out["repaired_tool_calls"] = x.repaired;
+  return out;
 }
 
 /** Render a tool result coming back from the client into the model's view. */

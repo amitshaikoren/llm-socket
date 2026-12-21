@@ -14,7 +14,9 @@ import {
   renderAssistantCalls,
   renderToolResult,
   ReplyStream,
-  warnUnparsed,
+  noteParse,
+  parseTrailer,
+  type Extracted,
   type ParsedCall,
 } from "../core/tools.ts";
 import {
@@ -303,14 +305,15 @@ export async function handleMessages(ctx: Ctx): Promise<void> {
     }
 
     let calls: ParsedCall[] = [];
-    let unparsed = 0;
+    let parse: Pick<Extracted, "rejected" | "repaired"> = { rejected: [], repaired: 0 };
     if (tools.length > 0) {
       const extracted = extractToolCalls(text);
       text = extracted.text;
       calls = extracted.calls;
-      unparsed = extracted.unparsed;
+      parse = extracted;
+      noteParse(extracted, sessionId);
     }
-    if (unparsed > 0) warnUnparsed(unparsed, sessionId);
+    const parsing = parseTrailer(parse);
 
     const content: Array<Record<string, unknown>> = [];
     if (text) content.push({ type: "text", text });
@@ -345,7 +348,7 @@ export async function handleMessages(ctx: Ctx): Promise<void> {
       stop_reason: calls.length > 0 ? "tool_use" : stopReason,
       stop_sequence: null,
       usage: usagePayload(usage, steps),
-      ...(unparsed > 0 ? { claude_socket: { unparsed_tool_calls: unparsed } } : {}),
+      ...(Object.keys(parsing).length > 0 ? { claude_socket: parsing } : {}),
     });
     return;
   }
@@ -376,7 +379,7 @@ export async function handleMessages(ctx: Ctx): Promise<void> {
   let failed: { type: string; message: string } | null = null;
   let calls: ParsedCall[] = [];
   let replyText = "";
-  let unparsed = 0;
+  let parse: Pick<Extracted, "rejected" | "repaired"> = { rejected: [], repaired: 0 };
   // Reassembles the reply so a streaming client ends up with the same string a
   // non-streaming one gets: half-written <tool_call> tags withheld, trimmed the
   // way extractToolCalls trims, tail released by finish() below.
@@ -419,8 +422,8 @@ export async function handleMessages(ctx: Ctx): Promise<void> {
             const extracted = extractToolCalls(event.text);
             calls = extracted.calls;
             replyText = extracted.text;
-            unparsed = extracted.unparsed;
-            if (unparsed > 0) warnUnparsed(unparsed, sessionId);
+            parse = extracted;
+            noteParse(extracted, sessionId);
           } else {
             replyText = event.text;
           }
@@ -453,7 +456,7 @@ export async function handleMessages(ctx: Ctx): Promise<void> {
         // the socket having eaten a call it could not parse.
         const trailer: Record<string, unknown> = {};
         if (wantsAuthoritativeText(ctx.req.headers)) trailer["text"] = replyText;
-        if (unparsed > 0) trailer["unparsed_tool_calls"] = unparsed;
+        Object.assign(trailer, parseTrailer(parse));
         sse.send(
           {
             type: "message_delta",

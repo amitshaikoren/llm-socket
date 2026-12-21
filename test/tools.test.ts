@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ToolCallScanner,
   buildToolPrompt,
+  escapeRawControls,
   extractToolCalls,
   parseAnthropicTools,
   parseOpenAiToolChoice,
@@ -124,6 +125,39 @@ describe("tool call extraction", () => {
     );
     assert.deepEqual(calls.map((c) => c.name), ["ok"]);
     assert.equal(unparsed, 2);
+  });
+
+  test("a refused region keeps what it said and why", () => {
+    const { rejected } = extractToolCalls(
+      '<tool_call>{bad}</tool_call><tool_call>{"nome":"a"}</tool_call><tool_call>  </tool_call><tool_call>[1]</tool_call>',
+    );
+    assert.deepEqual(rejected.map((r) => r.text), ["{bad}", '{"nome":"a"}', "", "[1]"]);
+    assert.match(rejected[0]!.reason, /^not JSON: /);
+    assert.deepEqual(rejected.slice(1).map((r) => r.reason), ['no "name"', "empty", "not a JSON object"]);
+  });
+
+  test("a refused region's text is cut, not dropped", () => {
+    const { rejected } = extractToolCalls("<tool_call>{" + "x".repeat(5000) + "</tool_call>");
+    assert.equal(rejected[0]!.text.length, 2000);
+  });
+
+  test("raw line breaks inside a string are escaped, and the call is kept", () => {
+    const { calls, unparsed, repaired } = extractToolCalls(
+      '<tool_call>{"name": "post", "arguments": {"text": "line one\nline two\ttabbed"}}</tool_call>',
+    );
+    assert.equal(unparsed, 0);
+    assert.equal(repaired, 1);
+    assert.deepEqual(calls[0]!.arguments, { text: "line one\nline two\ttabbed" });
+  });
+
+  test("a call that parses as written is not counted as repaired", () => {
+    const { repaired } = extractToolCalls('<tool_call>{\n  "name": "a",\n  "arguments": {}\n}</tool_call>');
+    assert.equal(repaired, 0);
+  });
+
+  test("escaping touches only strings, and leaves escapes alone", () => {
+    assert.equal(escapeRawControls('{\n"a": "x\ny",\n"b": "q\\"\n"}'), '{\n"a": "x\\ny",\n"b": "q\\"\\n"}');
+    assert.equal(escapeRawControls('{"a": "\\\\", "b": "c\u0001"}'), '{"a": "\\\\", "b": "c\\u0001"}');
   });
 });
 
