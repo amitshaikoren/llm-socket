@@ -175,16 +175,51 @@ export function escapeRawControls(json: string): string {
   return out;
 }
 
+/**
+ * Add the closing brackets a finished call left off, or drop the stray ones
+ * after its last.
+ *
+ * The call shape nests one object in another, and its end is a run of closers
+ * (`"}}`) that models miscount: a whole turn of calls can come back one `}`
+ * short, each a complete call that strict JSON refuses. Only the run at the end
+ * is touched, and only when every bracket before it matches. A call that stops
+ * inside a string, or whose brackets cross, comes back as it was.
+ */
+export function closeBrackets(json: string): string {
+  const open: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === "{") open.push("}");
+    else if (ch === "[") open.push("]");
+    else if (ch === "}" || ch === "]") {
+      if (open.length === 0) return /^[\s}\]]*$/.test(json.slice(i)) ? json.slice(0, i).trimEnd() : json;
+      if (open.pop() !== ch) return json;
+    }
+  }
+  if (inString || open.length === 0 || !/[}\]]\s*$/.test(json)) return json;
+  return json.trimEnd() + open.reverse().join("");
+}
+
 type Recorded = { ok: true; repaired: boolean } | { ok: false; reason: string };
 
 /**
  * Parse one call region. A refusal comes back with its reason: the region has
  * already been consumed out of the prose, and dropping it silently is
  * indistinguishable, from the client's side, from the model simply not calling
- * a tool. A region that parses only once its raw line breaks are escaped is
- * kept, and says so.
+ * a tool. A region that parses only once repaired is kept, and says so: raw
+ * line breaks in its strings escaped, and — when the model closed the tag, so
+ * the call is finished — its closing brackets counted out. An unclosed region
+ * may have been cut off mid-call, and closing it would run a call with
+ * arguments the model never got to write.
  */
-function recordCall(body: string, into: ParsedCall[]): Recorded {
+function recordCall(body: string, into: ParsedCall[], closed: boolean): Recorded {
   const trimmed = body.trim();
   if (!trimmed) return { ok: false, reason: "empty" };
   let parsed: unknown;
@@ -192,7 +227,8 @@ function recordCall(body: string, into: ParsedCall[]): Recorded {
   try {
     parsed = JSON.parse(trimmed);
   } catch (err) {
-    const fixed = escapeRawControls(trimmed);
+    const escaped = escapeRawControls(trimmed);
+    const fixed = closed ? closeBrackets(escaped) : escaped;
     try {
       if (fixed === trimmed) throw err;
       parsed = JSON.parse(fixed);
@@ -249,13 +285,13 @@ export class ToolCallScanner {
     return this.#rejected;
   }
 
-  /** Calls that parsed only once raw line breaks in their strings were escaped. */
+  /** Calls that parsed only once repaired (`recordCall` says how). */
   get repaired(): number {
     return this.#repaired;
   }
 
-  #record(body: string): void {
-    const r = recordCall(body, this.#calls);
+  #record(body: string, closed: boolean): void {
+    const r = recordCall(body, this.#calls, closed);
     if (r.ok) {
       if (r.repaired) this.#repaired += 1;
     } else {
@@ -272,7 +308,7 @@ export class ToolCallScanner {
       if (this.#inCall) {
         const end = this.#buffer.indexOf(CLOSE);
         if (end < 0) break;
-        this.#record(this.#buffer.slice(0, end));
+        this.#record(this.#buffer.slice(0, end), true);
         this.#buffer = this.#buffer.slice(end + CLOSE.length);
         this.#inCall = false;
         continue;
@@ -304,7 +340,7 @@ export class ToolCallScanner {
   finish(): Extracted {
     let text = "";
     if (this.#inCall) {
-      this.#record(this.#buffer);
+      this.#record(this.#buffer, false);
     } else {
       text = this.#buffer;
     }
@@ -321,7 +357,7 @@ export interface Extracted {
   /** Call regions that yielded no call; `rejected` says what each said and why. */
   unparsed: number;
   rejected: RejectedCall[];
-  /** Calls kept only after escaping raw line breaks in their strings. */
+  /** Calls kept only after a repair: raw line breaks escaped, closing brackets counted out. */
   repaired: number;
 }
 
@@ -424,7 +460,7 @@ export function noteParse(x: Extracted, sessionId: string): void {
     });
   });
   if (x.repaired > 0) {
-    log.info("tool call kept after escaping raw line breaks in its strings", { sessionId, repairedToolCalls: x.repaired });
+    log.info("tool call kept after a repair (raw line breaks escaped, or closing brackets counted out)", { sessionId, repairedToolCalls: x.repaired });
   }
 }
 

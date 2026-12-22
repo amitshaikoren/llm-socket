@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ToolCallScanner,
   buildToolPrompt,
+  closeBrackets,
   escapeRawControls,
   extractToolCalls,
   parseAnthropicTools,
@@ -153,6 +154,40 @@ describe("tool call extraction", () => {
   test("a call that parses as written is not counted as repaired", () => {
     const { repaired } = extractToolCalls('<tool_call>{\n  "name": "a",\n  "arguments": {}\n}</tool_call>');
     assert.equal(repaired, 0);
+  });
+
+  test("a closed call one brace short is completed, and the call is kept", () => {
+    const { calls, unparsed, repaired } = extractToolCalls(
+      '<tool_call>{"name": "ask", "arguments": {"question": "a } in a string", "step": "x"}</tool_call>' +
+        '<tool_call>{"name": "ask", "arguments": {"question": "b"}}</tool_call>',
+    );
+    assert.equal(unparsed, 0);
+    assert.equal(repaired, 1);
+    assert.deepEqual(calls.map((c) => c.arguments), [{ question: "a } in a string", step: "x" }, { question: "b" }]);
+  });
+
+  test("a stray closer after a closed call is dropped, and the call is kept", () => {
+    const { calls, unparsed, repaired } = extractToolCalls('<tool_call>{"name": "a", "arguments": {"n": [1]}}}</tool_call>');
+    assert.equal(unparsed, 0);
+    assert.equal(repaired, 1);
+    assert.deepEqual(calls[0]!.arguments, { n: [1] });
+  });
+
+  test("an unclosed call is not completed: it may have been cut off", () => {
+    const { calls, unparsed } = extractToolCalls('<tool_call>{"name": "a", "arguments": {"q": "x"}');
+    assert.equal(calls.length, 0);
+    assert.equal(unparsed, 1);
+  });
+
+  test("brackets are counted out only at the end of a call that matches before it", () => {
+    assert.equal(closeBrackets('{"a": {"b": [1]}'), '{"a": {"b": [1]}}');
+    assert.equal(closeBrackets('{"a": {"b": "}"}'), '{"a": {"b": "}"}}');
+    assert.equal(closeBrackets('{"a": 1}} '), '{"a": 1}');
+    assert.equal(closeBrackets('{"a": [1}'), '{"a": [1}', "crossed brackets are not guessed at");
+    assert.equal(closeBrackets('{"a": "open'), '{"a": "open', "a call cut inside a string is not finished");
+    assert.equal(closeBrackets('{"a": 1'), '{"a": 1', "a call with no closers at all is not finished");
+    assert.equal(closeBrackets('{"a": 1}} {"b": 2}'), '{"a": 1}} {"b": 2}', "more than closers after the end");
+    assert.equal(closeBrackets('{"a": 1}'), '{"a": 1}');
   });
 
   test("escaping touches only strings, and leaves escapes alone", () => {
