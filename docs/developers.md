@@ -265,9 +265,13 @@ with one without them.
 
 Caveat worth knowing: this is prompted behaviour, not a constrained decode. Claude follows
 it reliably in testing, but a call whose JSON does not parse cannot become a `tool_call`.
-One case is repaired rather than refused: a raw line break or tab inside a JSON string,
-which models write when an argument runs to a paragraph. Those are escaped and the call is
-kept; the response says how many with `claude_socket.repaired_tool_calls`.
+Two cases are repaired rather than refused. A raw line break or tab inside a JSON string,
+which models write when an argument runs to a paragraph, is escaped. And a call the model
+closed with `</tool_call>` whose closing brackets were miscounted — one `}` short of the
+`"}}` that ends the nested call shape, or one too many — has the run at its end counted
+out, provided every bracket before it matches. A whole turn of calls can come back one
+brace short. An unclosed tag is not completed: it may have been cut off mid-call. Either
+way the call is kept; the response says how many with `claude_socket.repaired_tool_calls`.
 Emitting a broken one would be worse, so the region is dropped — and because the tags were
 already stripped out of the prose, the reply comes back looking like an ordinary answer.
 An unterminated tag is worse still: everything after it is gone, so the reply reads as
