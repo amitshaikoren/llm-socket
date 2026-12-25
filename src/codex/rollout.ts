@@ -8,10 +8,10 @@ import { log } from "../util/log.ts";
 /**
  * Per-model-call token accounting for `codex`.
  *
- * `codex exec --json` reports one usage total for the whole turn, which is
- * exactly the figure this project exists to get underneath: a turn that ran
- * four tool calls is four billed requests, and one aggregate cannot say which
- * of them was expensive. The per-call numbers do exist — the CLI writes a
+ * `codex exec --json` reports one usage total per turn (the thread's running
+ * total, at that), which is exactly the figure this project exists to get
+ * underneath: a turn that ran four tool calls is four billed requests, and one
+ * aggregate cannot say which of them was expensive. The per-call numbers do exist — the CLI writes a
  * `token_usage_record` per request into the session's rollout transcript, next
  * to the `response_item` entries for the tool calls that request asked for — so
  * this reads them back out of that file.

@@ -94,6 +94,11 @@ goes out, and the last call's record is one of the things still in flight), and 
 yields no records falls back to its aggregate as a single step. Coarser, never wrong. Set
 `codex.readRollout: false` to skip it deliberately.
 
+**The total in `turn.completed` is the thread's running total, not the turn's.** On a
+resumed thread it includes every earlier turn. So a turn's usage is the sum of its own
+calls, and the fallback is the growth since the last turn's total. Passing the total on as
+it came charged a conversation's first turn again on every later one.
+
 One conversion matters: **Codex counts cached and cache-written tokens inside
 `input_tokens`**, where this socket — and Anthropic — keep them apart. The socket subtracts
 them out. Without that, every cached prefix would be billed twice over in the headline.

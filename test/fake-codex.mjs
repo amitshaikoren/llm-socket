@@ -69,6 +69,24 @@ function priorTurns() {
   }
 }
 
+/**
+ * The usage of every call this thread made in earlier turns.
+ *
+ * The real CLI's `turn.completed` carries the thread's running total, not the
+ * turn's own, so a resumed turn reports everything before it again.
+ */
+function priorCalls() {
+  if (!rollout) return [];
+  try {
+    return readFileSync(rollout, "utf8")
+      .split("\n")
+      .filter((line) => line.includes('"token_usage_record"'))
+      .map((line) => JSON.parse(line).payload.usage);
+  } catch {
+    return [];
+  }
+}
+
 function readStdin() {
   try {
     return readFileSync(0, "utf8");
@@ -127,6 +145,7 @@ function usage(n) {
 }
 
 const calls = [];
+const before = priorCalls();
 
 if (process.env.FAKE_THINKING) {
   emit({
@@ -170,7 +189,7 @@ emit({ type: "item.completed", item: { id: "item_1", type: "agent_message", text
 record("token_usage_record", { response_id: `resp_${calls.length + 1}`, usage: usage(calls.length + 1) });
 calls.push(usage(calls.length + 1));
 
-const total = calls.reduce(
+const total = [...before, ...calls].reduce(
   (sum, u) => ({
     input_tokens: sum.input_tokens + u.input_tokens,
     cached_input_tokens: sum.cached_input_tokens + u.cached_input_tokens,

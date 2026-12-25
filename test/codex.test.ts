@@ -365,6 +365,34 @@ describe("codex token accounting", () => {
       await server.close();
     }
   });
+
+  // `turn.completed` carries the thread's running total. Passing it on as the
+  // turn's own usage charges every earlier turn again on each resume.
+  for (const readRollout of [true, false]) {
+    const how = readRollout ? "from the transcript" : "from the running total alone";
+    it(`charges a resumed turn for itself, not the whole thread, ${how}`, async () => {
+      const cfg = codexConfig();
+      cfg.codex.readRollout = readRollout;
+      const server = await startTestServer(cfg);
+      try {
+        const messages: Array<{ role: string; content: string }> = [];
+        for (const n of [1, 2, 3]) {
+          messages.push({ role: "user", content: `ping ${n}` });
+          const body = await chat(server, { model: "gpt-5.6-sol", messages });
+          assert.equal(replyOf(body), `echo${n}: ping ${n}`, "the thread was resumed");
+          messages.push({ role: "assistant", content: replyOf(body) });
+          const usage = body["usage"] as Record<string, unknown>;
+          assert.equal(usage["prompt_tokens"], 1400, `turn ${n}`);
+          assert.equal(usage["completion_tokens"], 10, `turn ${n}`);
+          assert.equal(usage["billed_tokens"], 300 + 100 + 10, `turn ${n}`);
+          const steps = usage["step_usage"] as Array<{ billed_tokens: number }>;
+          assert.deepEqual(steps.map((s) => s.billed_tokens), [300 + 100 + 10], `turn ${n}`);
+        }
+      } finally {
+        await server.close();
+      }
+    });
+  }
 });
 
 describe("codex rollout parsing", () => {
