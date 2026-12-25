@@ -88,6 +88,8 @@ export class CodexProcess implements AgentProcess {
   #rolloutPath: string | null = null;
   /** Bytes of the transcript already accounted for by previous turns. */
   #rolloutMark = 0;
+  /** The thread's running total as of the last finished turn. */
+  #threadUsage = emptyUsage();
 
   #turnState = {
     text: "",
@@ -347,7 +349,7 @@ export class CodexProcess implements AgentProcess {
         this.#handleItem(msg["type"] === "item.completed", msg["item"]);
         return;
       case "turn.completed":
-        this.#turnState.usage = toUsage(msg["usage"]);
+        this.#turnState.usage = this.#sinceLastTurn(toUsage(msg["usage"]));
         return;
       case "turn.failed":
         this.#turnState.failure = describeFailure(msg["error"]);
@@ -541,21 +543,33 @@ export class CodexProcess implements AgentProcess {
   }
 
   /**
-   * Usage for the whole turn.
+   * What the thread's running total grew by since the last turn.
    *
-   * `turn.completed` is the CLI's own accounting and wins when it has numbers.
-   * The steps are summed only when it does not, which is the same precedence
-   * the Claude driver applies to its `result` message.
+   * `turn.completed` reports the thread's usage so far, not the turn's, so on a
+   * resumed thread it includes every earlier turn. A total that shrank cannot
+   * be a running one, and is taken as the turn's own.
+   */
+  #sinceLastTurn(total: Usage): Usage {
+    const last = this.#threadUsage;
+    this.#threadUsage = total;
+    const own: Usage = {
+      inputTokens: total.inputTokens - last.inputTokens,
+      outputTokens: total.outputTokens - last.outputTokens,
+      cacheReadTokens: total.cacheReadTokens - last.cacheReadTokens,
+      cacheCreationTokens: total.cacheCreationTokens - last.cacheCreationTokens,
+      costUsd: 0,
+    };
+    return Object.values(own).some((n) => n < 0) ? total : own;
+  }
+
+  /**
+   * Usage for the whole turn: the sum of its model calls.
+   *
+   * Unlike the Claude driver, the CLI's own total does not win here, because it
+   * covers the thread (see `#sinceLastTurn`). Without a transcript the one step
+   * is already this turn's share of that total, so the sum holds either way.
    */
   #turnUsage(steps: Step[]): Usage {
-    const reported = this.#turnState.usage;
-    const empty =
-      reported.inputTokens === 0 &&
-      reported.outputTokens === 0 &&
-      reported.cacheReadTokens === 0 &&
-      reported.cacheCreationTokens === 0;
-    if (!empty) return reported;
-
     const total = emptyUsage();
     for (const step of steps) addUsage(total, step.usage);
     return total;
